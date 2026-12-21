@@ -4,6 +4,8 @@
 
 A Fabric mod for Minecraft 1.21.11.
 
+![Rivers winding through taiga to the sea, with a lake and its islands](docs/rivers-and-lakes.jpg)
+
 ## Features
 
 - **Tectonic continents:** mountain belts where plates collide, rift valleys where they pull apart, island arcs, mid-ocean ridges and trenches.
@@ -15,6 +17,16 @@ A Fabric mod for Minecraft 1.21.11.
 - **Glaciers** in high mountains and ice sheets near the poles, with moraines where they end.
 - **Biomes from climate:** vanilla biomes placed by temperature, rainfall, altitude and terrain.
 - **Villages** that settle on flat ground and build bridges over rivers.
+
+## Screenshots
+
+| | |
+|:---:|:---:|
+| ![Tectonic plates on the /resonic map](docs/plates.webp)<br>Plates on the `/resonic map`: collisions, rifts and ridges | ![A stratovolcano](docs/stratovolcano.webp)<br>A stratovolcano |
+| ![A tide-dominated delta](docs/tide-delta.jpg)<br>A tide-dominated delta | ![Alpine glaciers](docs/alpine-glaciers.jpg)<br>Alpine glaciers |
+| ![A green river valley through the desert](docs/desert-humidity.webp)<br>Rivers bring green land through the desert | ![Badlands](docs/badlands.jpg)<br>Badlands |
+| ![A waterfall in the mesas](docs/mesa-waterfall.webp)<br>A waterfall in the mesas | ![A village bridge in the savanna](docs/savanna-bridge.webp)<br>A village bridge in the savanna |
+| ![A young impact crater](docs/impact-crater.webp)<br>A young stony-iron impact crater | |
 
 ## Installing
 
