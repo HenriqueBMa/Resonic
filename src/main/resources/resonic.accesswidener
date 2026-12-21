@@ -1,0 +1,7 @@
+accessWidener v2 named
+# ResonicChunkGenerator subclasses the vanilla noise generator (final in 1.21.11).
+extendable class net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator
+# Biome palettes (dev.resonic.world.BiomePalettes) read the climate table.
+accessible method net/minecraft/world/level/biome/MultiNoiseBiomeSource parameters ()Lnet/minecraft/world/level/biome/Climate$ParameterList;
+accessible field net/minecraft/world/level/biome/Biome climateSettings Lnet/minecraft/world/level/biome/Biome$ClimateSettings;
+accessible class net/minecraft/world/level/biome/Biome$ClimateSettings

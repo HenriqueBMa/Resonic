@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "package": "dev.resonic.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["RandomStateMixin", "NoiseChunkMixin", "WaterAnimalMixin", "AgeableWaterCreatureMixin", "NaturalSpawnerMixin", "DiskFeatureMixin", "SpringFeatureMixin","WorldPresetsMixin", "ChunkGeneratorMixin", "MinecraftServerMixin", "RandomSpreadPlacementMixin", "StructurePlacementMixin", "SurfaceSystemMixin", "ChunkGeneratorStructureStateAccessor", "StructureStartMixin", "LakeFeatureMixin", "TreeFeatureMixin", "MushroomFeatureMixin", "HugeMushroomFeatureMixin", "BlockBlobFeatureMixin","JigsawPlacerMixin", "JigsawPlacementMixin", "StructureMixin"],
+  "client": ["client.WorldCreationUiStateMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

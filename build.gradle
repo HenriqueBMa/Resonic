@@ -1,0 +1,87 @@
+plugins {
+    id 'fabric-loom' version '1.14.10'
+}
+
+version = project.mod_version
+group = project.maven_group
+base { archivesName = project.archives_base_name }
+
+// The pure-Java generator lives in ./core (packages core.util, core.rivers,
+// core.terrain) and is compiled into the mod jar as-is. It has no Minecraft
+// imports; keep it that way. The mod itself is in src/main/java/dev/resonic.
+sourceSets {
+    main {
+        java {
+            srcDir '.'
+            include 'core/**'
+            include 'dev/**'
+        }
+    }
+}
+
+loom {
+    accessWidenerPath = file('src/main/resources/resonic.accesswidener')
+    // gradlew runServer -Pselfcheck=40   -> generate and verify chunks around the origin, then stop.
+    if (project.hasProperty('selfcheck')) {
+        // Own folder, so the check can run while a client is running in run/.
+        runs { server { runDir 'run-selfcheck'; vmArg "-Dresonic.selfcheck=${project.property('selfcheck')}" } }
+    }
+    // add -Pcensus=12288 -> also print each biome's share of the land within that many blocks.
+    if (project.hasProperty('census')) {
+        runs { server { vmArg "-Dresonic.census=${project.property('census')}" } }
+    }
+    // add "-Pcenter=x,z" -> check around that block instead of the origin.
+    if (project.hasProperty('center')) {
+        runs { server { vmArg "-Dresonic.center=${project.property('center')}" } }
+    }
+    // add "-Pborderstats=3000,20[,range[,seed[,biome step]]]" -> surface biomes, structures, volcanoes, impact craters and deltas inside that many
+    // borders of that size, a random seed each; stop any time, the same command goes on (dev.resonic.world.BorderStatsRun).
+    // Add ",vanilla" for the same seeds on vanilla's default overworld, centred on its world spawn (to compare).
+    if (project.hasProperty('borderstats')) {
+        runs { server { vmArg "-Dresonic.borderstats=${project.property('borderstats')}" } }
+    }
+    // add -Pjfr=path.jfr -> record a Java Flight Recording of the server (profiling).
+    if (project.hasProperty('jfr')) {
+        runs { server { vmArg "-XX:StartFlightRecording=filename=${project.property('jfr')},settings=profile" } }
+    }
+    // add "-Pvalley=x,z" -> also print what "/resonic valley x z" and "/resonic valley map" say there.
+    if (project.hasProperty('valley')) {
+        runs { server { vmArg "-Dresonic.valley=${project.property('valley')}" } }
+    }
+    // add -Pmap=2048 -> also write the terrain map (as /resonic map) around the centre, radius in blocks.
+    if (project.hasProperty('map')) {
+        runs { server { vmArg "-Dresonic.map=${project.property('map')}" } }
+    }
+    // add -Pvillagesim -> also write the layout page of the village nearest the centre (as /resonic villagesim).
+    if (project.hasProperty('villagesim')) {
+        runs { server { vmArg "-Dresonic.villagesim=1" } }
+    }
+    // add -Pprobe=x,z -> also log a small map of the biomes round that block (letters per biome).
+    if (project.hasProperty('probe')) {
+        runs { server { vmArg "-Dresonic.probe=${project.property('probe')}" } }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') { expand 'version': inputs.properties.version }
+}
+
+// The license goes into the jar, at its root as LICENSE_resonic (the usual name, so it does not clash in merged jars).
+jar {
+    from('LICENSE') { rename { "LICENSE_resonic" } }
+}
+
+tasks.withType(JavaCompile).configureEach { it.options.release = 21; it.options.encoding = 'UTF-8' }
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}

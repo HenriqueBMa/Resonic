@@ -1,0 +1,39 @@
+{
+    "dimensions":  {
+                       "minecraft:overworld":  {
+                                                   "type":  "resonic:overworld_y4",
+                                                   "generator":  {
+                                                                     "type":  "resonic:noise",
+                                                                     "biome_source":  {
+                                                                                          "type":  "resonic:biomes",
+                                                                                          "source":  {
+                                                                                                         "type":  "minecraft:multi_noise",
+                                                                                                         "preset":  "minecraft:overworld"
+                                                                                                     }
+                                                                                      },
+                                                                     "settings":  "resonic:overworld_y4"
+                                                                 }
+                                               },
+                       "minecraft:the_end":  {
+                                                 "type":  "minecraft:the_end",
+                                                 "generator":  {
+                                                                   "type":  "minecraft:noise",
+                                                                   "biome_source":  {
+                                                                                        "type":  "minecraft:the_end"
+                                                                                    },
+                                                                   "settings":  "minecraft:end"
+                                                               }
+                                             },
+                       "minecraft:the_nether":  {
+                                                    "type":  "minecraft:the_nether",
+                                                    "generator":  {
+                                                                      "type":  "minecraft:noise",
+                                                                      "biome_source":  {
+                                                                                           "type":  "minecraft:multi_noise",
+                                                                                           "preset":  "minecraft:nether"
+                                                                                       },
+                                                                      "settings":  "minecraft:nether"
+                                                                  }
+                                                }
+                   }
+}

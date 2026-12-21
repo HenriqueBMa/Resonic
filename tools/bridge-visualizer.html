@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bridge Visualizer</title>
+<!--
+  Dev tool, not part of the mod (the user, 2026-11-28: "make a visualizer
+  program outside of the game just so it is easier for me to guide your
+  progress"). Draws a village bridge as two side slices: an outer column (the
+  rails; both sides are alike) and the centre column (the walkway).
+
+  The shape is a copy of the mod's code, kept in step by hand:
+    - deck heights: VillageBridgePiece.across (arch over the water, at least
+      CLEARANCE over the water's top, never under the ground);
+    - blocks: VillageBridges.place (planks deck, stairs where the walkway
+      rises a block, fences on the sides stepping up on a plank where the deck
+      rises, no fence on the arch's end columns, path on the ground outside
+      the arch);
+    - the arch spans the water plus NO_WATER + 1 blocks each side
+      (VillageJigsaw.tryBridges: archStart / archEnd);
+    - wood and path by village: VillageBridges.woodFor / pathFor.
+  When the mod's bridge code changes, change this too.
+-->
+<style>
+:root{--bg:#f6f5f1;--fg:#1d1d1b;--mut:#6b6a64;--line:#d9d7cf;--panel:#fff;--sky:#dfeaf3}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161614;--fg:#ecebe6;--mut:#a3a29b;--line:#34332f;--panel:#1f1e1b;--sky:#1c2630}}
+:root[data-theme="dark"]{--bg:#161614;--fg:#ecebe6;--mut:#a3a29b;--line:#34332f;--panel:#1f1e1b;--sky:#1c2630}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:0 0 4px}
+.mut{color:var(--mut)}
+.controls{display:flex;flex-wrap:wrap;gap:12px 24px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:12px 0}
+.controls label{display:flex;flex-direction:column;gap:4px;min-width:170px}
+.controls .val{font-variant-numeric:tabular-nums;font-weight:600}
+select,input[type=range]{width:100%}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:12px 0}
+.panel h2{font-size:15px;margin:0 0 2px}
+.scroll{overflow-x:auto}
+canvas{display:block;image-rendering:pixelated}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:14px;border:1px solid rgba(0,0,0,.25);display:inline-block}
+.facts{font-size:13px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Bridge visualizer</h1>
+  <div class="mut">A village bridge seen from the side, block by block. Left is the near bank (where the street reached the river), right is the far bank.</div>
+
+  <div class="controls">
+    <label>Style
+      <select id="style">
+        <option value="new">New (logs, lanterns, pillars)</option>
+        <option value="current">Current (in the mod now)</option>
+      </select>
+    </label>
+    <label>Village type
+      <select id="village">
+        <option value="plains">Plains (oak)</option>
+        <option value="taiga">Taiga (spruce)</option>
+        <option value="snowy">Snowy (spruce)</option>
+        <option value="savanna">Savanna (acacia)</option>
+        <option value="desert">Desert (birch, smooth sandstone path)</option>
+      </select>
+    </label>
+    <label>Water width (bridge size): <span class="val" id="wv"></span>
+      <input id="width" type="range" min="2" max="30" step="1" value="10">
+    </label>
+    <label>Far bank higher by: <span class="val" id="dv"></span>
+      <input id="diff" type="range" min="0" max="8" step="1" value="0">
+    </label>
+    <label>Near bank above the water: <span class="val" id="hv"></span>
+      <input id="bank" type="range" min="1" max="8" step="1" value="2">
+    </label>
+  </div>
+
+  <div class="panel">
+    <h2>Outer columns</h2>
+    <div class="mut">The two sides of the bridge are alike (mirror images). New: beams of wood blocks with fences, trapdoors under them, lantern posts and pillars of logs. Current: fence rails stepping up on a plank where the deck rises.</div>
+    <div class="scroll"><canvas id="outer"></canvas></div>
+  </div>
+  <div class="panel">
+    <h2>Centre column</h2>
+    <div class="mut">The walkway: a planks deck. New: a half step (slab) where it rises one block, stairs where it keeps climbing. Current: a stair at every rise.</div>
+    <div class="scroll"><canvas id="centre"></canvas></div>
+  </div>
+  <div class="panel facts" id="facts"></div>
+  <div class="panel legend" id="legend"></div>
+</main>
+<script>
+// ---- the mod's numbers ------------------------------------------------------
+const CLEARANCE = 2;     // VillageBridgePiece.CLEARANCE: deck at least this over the water's top
+const NO_WATER = 2;      // VillageJigsaw.NO_WATER: the arch starts NO_WATER + 1 before the water
+const APPROACH = 5;      // path on the ground drawn before and after the arch (for the picture only)
+const BANK_RAMP = 3;     // the bank's slope from the water's edge up to the bank (for the picture only)
+const DEPTH = 3;         // river depth under the water's top (for the picture only)
+const APPROACH_LOOK = 1; // new style: path blocks before and after the arch its ends are at least as high as (BridgeLayout; 2 made ends too high to walk onto)
+
+// VillageBridges.woodFor / pathFor, and the ground the banks are made of.
+const VILLAGES = {
+  plains:  {wood: 'oak',    path: 'dirt_path',        ground: 'grass'},
+  taiga:   {wood: 'spruce', path: 'dirt_path',        ground: 'grass'},
+  snowy:   {wood: 'spruce', path: 'dirt_path',        ground: 'snowy'},
+  savanna: {wood: 'acacia', path: 'dirt_path',        ground: 'grass'},
+  desert:  {wood: 'birch',  path: 'smooth_sandstone', ground: 'sand'},
+};
+const WOOD = {oak: '#b8945f', spruce: '#7a5a3a', acacia: '#ad5d32', birch: '#d8c98e'};
+const WOOD_DARK = {oak: '#8c6d40', spruce: '#5a4129', acacia: '#7f4222', birch: '#b5a66c'};
+const BARK = {oak: '#6b5332', spruce: '#3d2a1a', acacia: '#6a6359', birch: '#e7e4da'};
+const BARK_LINE = {oak: '#4f3c22', spruce: '#2a1c10', acacia: '#4e4840', birch: '#5a5650'};
+
+// ---- the bridge's shape (VillageBridgePiece.across) ---------------------------
+// extend: blocks the arch starts further out on land, each side (new style);
+// clearance: the deck's least height over the water's top (the mod: CLEARANCE).
+function layout(width, diff, bank, extend = 0, clearance = CLEARANCE, newStyle = false) {
+  const waterTop = 64, yL = waterTop + bank, yR = Math.max(waterTop + 1, yL + diff);   // a bank is never under the water
+  // Columns: approach path, then the arch's band before the water, the water, the band after, approach path.
+  const band = NO_WATER + 1 + extend, first = APPROACH + band, last = first + width - 1;
+  const n = last + band + APPROACH + 1;
+  const ground = [], water = [];
+  for (let k = 0; k < n; k++) {
+    water[k] = k >= first && k <= last;
+    if (water[k]) { ground[k] = -Infinity; continue; }
+    // The banks rise from the water's edge to the bank over BANK_RAMP blocks.
+    const near = k < first, top = near ? yL : yR, d = near ? first - k : k - last;
+    ground[k] = Math.round(waterTop + 1 + (top - waterTop - 1) * Math.min(1, d / BANK_RAMP));
+  }
+  const a0 = first - band, a1 = last + band;
+  let ya = ground[a0] === -Infinity ? waterTop : ground[a0], yb = ground[a1] === -Infinity ? waterTop : ground[a1];
+  // New style: an end at least as high as the path just before it (APPROACH_LOOK
+  // blocks; the user: "the first or last slab is always one step higher than the
+  // bank it came from"). The page's banks never dip, so this shows only in the mod.
+  if (newStyle) for (let i = 1; i <= APPROACH_LOOK; i++) {
+    if (a0 - i >= 0 && ground[a0 - i] !== -Infinity) ya = Math.max(ya, ground[a0 - i]);
+    if (a1 + i < n && ground[a1 + i] !== -Infinity) yb = Math.max(yb, ground[a1 + i]);
+  }
+  const span = Math.max(1, a1 - a0);
+  let amp = 1;
+  for (let k = a0 + 1; k < a1; k++) {
+    if (!water[k]) continue;
+    const t = (k - a0) / span, base = ya + (yb - ya) * t;
+    amp = Math.max(amp, (waterTop + clearance - base) / Math.max(0.2, Math.sin(Math.PI * t)));
+  }
+  const deck = [];
+  for (let k = 0; k < n; k++) {
+    let y;
+    if (k < a0 || k > a1) y = ground[k];                                   // the path: on the ground
+    else {
+      const t = (k - a0) / span;
+      y = javaRound(ya + (yb - ya) * t + amp * Math.sin(Math.PI * t));
+      if (ground[k] !== -Infinity) y = Math.max(y, ground[k]);
+      if (water[k]) y = Math.max(y, waterTop + clearance);
+    }
+    deck[k] = y;
+  }
+  return {n, ground, water, waterTop, deck, a0, a1, yL, yR, amp};
+}
+function javaRound(x) { return Math.floor(x + 0.5); }                    // Java's Math.round
+
+// ---- the blocks (VillageBridges.place), one slice --------------------------------
+// side: an outer column (rails) or the centre (walkway). Returns {y: block} per column.
+function slice(L, side) {
+  const cols = [];
+  for (let k = 0; k < L.n; k++) {
+    const col = {};
+    const g = L.ground[k];
+    // Terrain: the bed under the water, ground on land.
+    if (L.water[k]) {
+      for (let y = L.waterTop - DEPTH; y <= L.waterTop - DEPTH + 1; y++) col[y] = 'bed';
+      for (let y = L.waterTop - DEPTH + 2; y <= L.waterTop; y++) col[y] = 'water';
+    } else {
+      for (let y = L.waterTop - DEPTH; y < g; y++) col[y] = 'dirt';
+      col[g] = 'top';
+    }
+    const y = L.deck[k];
+    if (k < L.a0 || k > L.a1) {                                            // the street on to the river: path on the ground
+      if (!L.water[k]) col[g] = 'path';
+      cols.push(col); continue;
+    }
+    // Under the deck: water stays, the ground under it is cleared down to the ground's own top.
+    if (!L.water[k]) for (let yy = g + 1; yy < y; yy++) delete col[yy];
+    col[y] = 'planks';
+    for (let yy = y + 1; yy <= y + 4; yy++) delete col[yy];
+    const prev = k > L.a0 ? L.deck[k - 1] : y, next = k < L.a1 ? L.deck[k + 1] : y;
+    const end = k === L.a0 || k === L.a1;
+    if (side && !end) {
+      let fy = y + 1;
+      if (next > y || prev > y) { col[fy] = 'planks'; fy++; }              // a rise: the rail steps up on a plank
+      col[fy] = 'fence';
+    } else if (!side) {
+      if (next === y + 1) col[y + 1] = 'stairR';                           // rises to the right
+      else if (prev === y + 1) col[y + 1] = 'stairL';                      // rises to the left
+    }
+    cols.push(col);
+  }
+  return cols;
+}
+
+// ---- the new style (the user's screenshots and notes, 2026-11-28; not in the mod yet) ----
+// Sides: wood blocks (bark on every side) of the village's wood, lying along the
+// bridge, one block (two where it is about to rise a level); fences on them.
+// Under every beam block with air beneath, a top-half trapdoor of the same wood
+// (a detail; "it is only spruce if the village type is taiga").
+// Walkway: planks; where it rises one block after a flat stretch a half step
+// (bottom slab); where it keeps climbing (a rise next to a rise) stairs ("they are
+// half slabs, but on greater inclines do use stairs").
+// Posts: upright logs with a lantern on top, at both ends of the top level (taken
+// at the same distance from each end of the arch, so they mirror) and over the
+// middle pillars. Pillars: upright logs under every post, down to the ground or
+// the river bed ("the pillars are made of logs, but the bridge itself uses ...
+// woods").
+// Pillars (the user, 2026-11-28, "pillars are too rare now, so new pillar rule:
+// put one below every 2 woods (gain in elevation) so long as there isnt another
+// pillar within 4 blocks of it and the bank is at least 1 block away from it"):
+// a pillar under each column where the side beam is two wood blocks (the block
+// before a rise), standing in the water (not on the bank); none within
+// PILLAR_SPACE blocks of another. Taken from the ends inwards, both sides at once,
+// so a bridge between banks of one height mirrors. Pillars over PILLAR_SPACE apart
+// leave every channel between them BOAT_GAP or wider ("never ... no 4 block gaps in
+// the river for boats"), and never touch.
+// Rejected (the same day): pillars spread evenly between the top level's ends
+// (too rare once the arch had its curve back).
+const BOAT_GAP = 4, PILLAR_SPACE = 4;
+// The arch (the user: "climb in tiers yes"; then "it is now climbing too fast and
+// it doesnt look like an arch"): the mod's own curve (layout, VillageBridgePiece
+// .across: a sine from bank to bank, steepest at the ends, flat on top). Rounded
+// to blocks the curve is a stair of tiers: short ones near the ends, longer ones
+// towards the top. Gentle: every one-block rise has at least one flat block after
+// it before the next.
+// Its height over the water: at least the mod's CLEARANCE, and as high as up to
+// MAX_CLEARANCE (AIR blocks of air under it) while it stays gentle (the user: "u
+// can keep raising the bridge until it is 3 blocks higher than the water", then
+// "dont always guarantee the bridge is 3 blocks higher than the water, just let it
+// get that high"; it is the air under the bridge that counts). The bridge keeps
+// its length if it can; only if even the lowest arch would climb too fast does it
+// start further out on land, a block more each side.
+// Rejected (the same day): tiers of a fixed 3 blocks with the extra height forced
+// in at the water's edge (a block per column there, stairs: "too fast", not an
+// arch); and 3 blocks of air as a minimum.
+// At most MAX_EXTEND blocks further inland (the user: "we should not be going
+// further than 3 blocks inland to fit these bridges"). Where no arch within that
+// is gentle (a far bank much higher than the near one: "if the bridge has a far
+// bank too high, use stairs instead of slabs"), the least steep one is taken (the
+// fewest rises straight after a rise; the lowest arch, the shortest bridge on a
+// tie), its steep climbs stairs (the walkway's rule), and no step over one block.
+const AIR = 3, MAX_CLEARANCE = AIR + 1, MAX_EXTEND = 3;
+// How steep: rises straight after a rise (stairs), and steps of more than a block (counted heavily).
+function steepness(L) {
+  let n = 0;
+  for (let k = L.a0; k < L.a1; k++) {
+    const s = L.deck[k + 1] - L.deck[k];
+    if (Math.abs(s) > 1) n += 100;
+    else if (s !== 0 && k + 1 < L.a1 && L.deck[k + 2] - L.deck[k + 1] === s) n++;   // two rises in a row
+  }
+  return n;
+}
+function gentle(L) { return steepness(L) === 0; }
+// No step of more than a block: a column more than a block under its neighbour is raised to one under it.
+function noWalls(L) {
+  const deck = L.deck;
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (let k = L.a0 + 1; k <= L.a1; k++) {
+      if (deck[k] > deck[k - 1] + 1) { deck[k - 1] = deck[k] - 1; changed = true; }
+      if (deck[k - 1] > deck[k] + 1) { deck[k] = deck[k - 1] - 1; changed = true; }
+    }
+  }
+  return L;
+}
+function archNew(width, diff, bank) {
+  let best = null, bestSteep = Infinity;
+  for (let e = 0; e <= MAX_EXTEND; e++) {
+    for (let c = MAX_CLEARANCE; c >= CLEARANCE; c--) {                    // the highest that stays gentle
+      const L = layout(width, diff, bank, e, c, true);
+      if (gentle(L)) return L;
+      const st = steepness(L);
+      if (st < bestSteep || st === bestSteep && c < best.clearance) { best = Object.assign(L, {clearance: c}); bestSteep = st; }
+    }
+  }
+  return noWalls(best);
+}
+// Pillars and posts for the arch L; may move rises (changes L.deck in place).
+// A rise that cannot have its pillar (another within PILLAR_SPACE) moves one or
+// two blocks further in towards the middle, if there is room, so that it can (the
+// user, 2026-11-28: "if a rise cant use a pillar (too close to another one) and
+// there is enough space, bring the raise one or two blocks deeper inside so a
+// pillar can be placed"). Room: the moved rise still has a flat block before the
+// next one (gentle), the deck stays CLEARANCE over the water and over the ground,
+// and the river keeps a gap of BOAT_GAP. Mirror images move together.
+// Lantern posts mirror left to right ("lanterns need to be symmetrical as well"):
+// every post has one at its mirror image, even where only one side has a pillar
+// (banks of two heights).
+// Tried in this order: where it is, 1 and 2 blocks in, then 1 and 2 blocks out.
+// Out (the higher tier made longer, the deck only raised) is for a rise too close
+// to its own mirror image across the middle, which moving in only brings closer
+// (9 blocks of water, banks 1 high: the two inner rises 4 apart, no pillar, where 8
+// blocks of water had 2; the user: a wider bridge should not lose pillars).
+const SHIFTS = [0, 1, 2, -1, -2];
+const POST_FLAT = 2;   // a pillar's post needs the deck level this many blocks each side
+const MAX_OPEN = 8;    // the longest stretch of water left without a pillar, where more fit
+const LANTERN_STEP = 5;
+function posts(L) {
+  const mid = (L.a0 + L.a1) / 2, mirror = k => L.a0 + L.a1 - k;
+  const first = L.water.indexOf(true), last = L.water.lastIndexOf(true);
+  const boatOk = ps => {
+    const s = ps.slice().sort((p, q) => p - q);
+    let prev = first - 1, best = 0;
+    for (const k of s) { best = Math.max(best, k - prev - 1); prev = k; }
+    return Math.max(best, last - prev) >= BOAT_GAP;
+  };
+  // A rise: the lower column k beside a column one higher, on either side (two wood
+  // blocks there), whichever way it faces: a bridge between banks of very different
+  // heights climbs all the way, and on the far half its rises face the far bank
+  // (24 blocks of water, far bank 8 higher: as first written, only rises facing the
+  // middle counted, and that half had no pillar).
+  const inner = k => k < mid ? 1 : -1;                                     // towards the middle
+  const up = (deck, k) => k + 1 <= L.a1 && deck[k + 1] === deck[k] + 1 ? 1 : k - 1 >= L.a0 && deck[k - 1] === deck[k] + 1 ? -1 : 0;
+  const isRise = (deck, k) => up(deck, k) !== 0;
+  // The deck with the rise at k moved s blocks towards the middle (s < 0: away
+  // from it), so its lower column is then k + inner(k) * s: towards the higher side
+  // the columns it passes are lowered a level, away from it they are raised.
+  const shifted = (deck, k, s) => {
+    const d = deck.slice(), h = up(deck, k), t = Math.sign(s) * inner(k), n = Math.abs(s);
+    if (s === 0 || h === 0) return d;
+    if (t === h) for (let i = 1; i <= n; i++) d[k + h * i] -= 1;
+    else for (let i = 0; i < n; i++) d[k - h * i] += 1;
+    return d;
+  };
+  // Room for a moved rise: the deck still over the water and the ground, and no steeper than it was.
+  const steep0 = steepness(L);
+  const deckOk = d => {
+    for (let k = L.a0; k <= L.a1; k++) {
+      if (L.water[k] && d[k] < L.waterTop + CLEARANCE) return false;
+      if (L.ground[k] !== -Infinity && d[k] < L.ground[k]) return false;
+    }
+    return steepness(Object.assign({}, L, {deck: d})) <= steep0;
+  };
+  const cand = [];
+  for (let k = L.a0; k <= L.a1; k++) if (isRise(L.deck, k)) cand.push(k);
+  const fromEnd = k => Math.min(k - L.a0, L.a1 - k);
+  cand.sort((p, q) => fromEnd(p) - fromEnd(q) || p - q);
+  const pillars = [], done = new Set();
+  let deck = L.deck.slice();
+  for (const k of cand) {
+    if (done.has(k)) continue;
+    const m = mirror(k), group = m !== k && cand.includes(m) ? [k, m] : [k];
+    group.forEach(g => done.add(g));
+    for (const s of SHIFTS) {
+      let d = deck;
+      for (const g of group) d = shifted(d, g, s);
+      const at = group.map(g => g + inner(g) * s);                       // the rise's lower column after the move
+      if (s !== 0 && !deckOk(d)) continue;
+      if (!at.every(c => L.water[c] && isRise(d, c))) continue;
+      const spaced = at.every(c => pillars.every(p => Math.abs(p - c) > PILLAR_SPACE))
+        && (at.length === 1 || Math.abs(at[0] - at[1]) > PILLAR_SPACE);
+      if (!spaced || !boatOk([...pillars, ...at])) continue;
+      deck = d;
+      pillars.push(...at);
+      break;
+    }
+  }
+  L.deck = deck;
+  // A bridge of odd length has a middle block: a pillar there too when it is over
+  // the water and has room (the user: "if the size of the bridge is odd and there
+  // is space for a central pillar, place it").
+  const centre = (L.a0 + L.a1) / 2;
+  // Long open stretches filled (the user, of 24 blocks of water with banks 8 high,
+  // pillars only by the banks: "wasnt there a rule about not leaving too much of the
+  // bridge without pillars?"): over the water, where MAX_OPEN or more blocks lie
+  // between two pillars (or a pillar and the bank), the fewest pillars that leave
+  // none longer, spread evenly, each gap still BOAT_GAP or wider (so they never stand
+  // within PILLAR_SPACE of each other). Rounded away from the gap's own middle, so
+  // the biggest gap is there and mirror-image gaps get mirror-image pillars; a gap
+  // round the middle of an even bridge (no middle block) gets them in pairs.
+  const fill = base => {
+    const ps = base.slice().sort((p, q) => p - q);
+    if (first < 0) return ps;
+    const walls = [first - 1, ...ps.filter(p => L.water[p]), last + 1];
+    for (let i = 1; i < walls.length; i++) {
+      const lo = walls[i - 1], hi = walls[i], g = hi - lo - 1, gm = (lo + hi) / 2;
+      if (g <= MAX_OPEN) continue;
+      for (let m = 1; (g - m) / (m + 1) >= BOAT_GAP; m++) {
+        if (!Number.isInteger(gm) && m % 2 === 1 && lo + hi === L.a0 + L.a1) continue;   // round the middle of an even bridge: pairs
+        if ((g - m) / (m + 1) > MAX_OPEN) continue;
+        const add = [];
+        for (let j = 1; j <= m; j++) {
+          const x = lo + (hi - lo) * j / (m + 1);
+          // Rounded away from the gap's middle, so the gap left there is the biggest (the
+          // user, of 22 blocks of water, banks 8 high, gaps 6-4-6: "the biggest gap in this
+          // scenario should be in the center ... make a 5-6-5 gap").
+          add.push(x < gm ? Math.floor(x + 1e-9) : x > gm ? Math.ceil(x - 1e-9) : x);
+        }
+        const all = [lo, ...add, hi];
+        if (add.every(Number.isInteger) && all.every((x, j) => j === 0 || x - all[j - 1] - 1 >= BOAT_GAP)) { ps.push(...add); break; }
+      }
+    }
+    return ps.sort((p, q) => p - q);
+  };
+  // The longest stretch of water left without a pillar.
+  const openest = ps => {
+    if (first < 0) return 0;
+    const walls = [first - 1, ...ps.filter(p => L.water[p]), last + 1];
+    let m = 0;
+    for (let i = 1; i < walls.length; i++) m = Math.max(m, walls[i] - walls[i - 1] - 1);
+    return m;
+  };
+  // A bridge of odd length has a middle block: a pillar there too when it is over
+  // the water and has room (the user: "if the size of the bridge is odd and there
+  // is space for a central pillar, place it"). Unless the stretches it leaves
+  // either side cannot be filled and the bridge without it can (25 blocks of
+  // water, banks 4 to 8 high: the middle pillar left two 10-block stretches, too
+  // short for a pillar more each, and 3 pillars where 23 blocks had 5): then the
+  // one that leaves the shorter longest stretch.
+  let result = fill(pillars);
+  if (Number.isInteger(centre) && L.water[centre] && pillars.every(p => Math.abs(p - centre) > PILLAR_SPACE)
+      && boatOk([...pillars, centre])) {
+    const withCentre = fill([...pillars, centre]);
+    if (openest(withCentre) <= MAX_OPEN || openest(withCentre) <= openest(result)) result = withCentre;
+  }
+  pillars.length = 0;
+  pillars.push(...result);  // Lanterns on a grid from the middle of the bridge (the user, 2026-11-28: "if
+  // odd, put a lantern in the center, and another one 5 blocks after to each
+  // direction; and if even, put two of them 4 blocks apart in the center, then
+  // spacing them out every 5 blocks (4 blocks apart) to each side"): an odd-length
+  // bridge one on its middle block, an even one two either side of its middle with
+  // 4 blocks between them; then one every LANTERN_STEP blocks (4 between) each way
+  // to the ends. Mirrored by construction. On the fence, or on a pillar's post where
+  // that pillar has one (sliceNew).
+  // Rejected (the same day): a lantern wherever none was within 7 blocks, pillars'
+  // lanterns first (the spacing varied along the bridge).
+  const lanternK = [];
+  const start = Number.isInteger(mid) ? mid : mid - (LANTERN_STEP / 2);    // even: 2.5 either side of the middle
+  for (let k = start; k >= L.a0; k -= LANTERN_STEP) lanternK.push(k, mirror(k));
+  const lanternsAll = [...new Set(lanternK)].filter(k => k >= L.a0 && k <= L.a1).sort((p, q) => p - q);
+  return {lanterns: lanternsAll, pillars};
+}
+function sliceNew(L, side, P) {
+  const cols = [];
+  for (let k = 0; k < L.n; k++) {
+    const col = {}, g = L.ground[k];
+    if (L.water[k]) {
+      for (let y = L.waterTop - DEPTH; y <= L.waterTop - DEPTH + 1; y++) col[y] = 'bed';
+      for (let y = L.waterTop - DEPTH + 2; y <= L.waterTop; y++) col[y] = 'water';
+    } else {
+      for (let y = L.waterTop - DEPTH; y < g; y++) col[y] = 'dirt';
+      col[g] = 'top';
+    }
+    const y = L.deck[k];
+    if (k < L.a0 || k > L.a1) { if (!L.water[k]) col[g] = 'path'; cols.push(col); continue; }
+    if (!L.water[k]) for (let yy = g + 1; yy < y; yy++) delete col[yy];
+    for (let yy = y + 1; yy <= y + 4; yy++) delete col[yy];
+    const d = k2 => k2 >= L.a0 && k2 <= L.a1 ? L.deck[k2] : y;
+    const prev = d(k - 1), next = d(k + 1);
+    const floor = L.water[k] ? L.waterTop : g;                            // what lies under the deck here
+    if (side) {
+      // One block of wood; two where the next tier is a level up, so the rail
+      // steps up a block before the walkway does ("it should be only 1 most of
+      // the time, only being 2 when it is going to rise by one level").
+      // A pillar is logs all the way up, through the beam (the user, 2026-11-28:
+      // "regarding logs from pillars extending up: they must be logs all the way").
+      const pillar = P.pillars.includes(k), beam = pillar ? 'logY' : 'wood';
+      col[y] = beam;
+      const bottom = y;
+      let rail = y + 1;
+      if (next > y || prev > y) { col[y + 1] = beam; rail = y + 2; }
+      // The pillar goes on up as a post in place of the fence only where the deck
+      // is level for POST_FLAT blocks each side ("only replace a fence with them if
+      // the area within 2 meters of them is flat (no drops in height)"); elsewhere
+      // the fence stays and the lantern stands on it.
+      let level = true;
+      for (let i = -POST_FLAT; i <= POST_FLAT; i++) if (d(k + i) !== y) level = false;
+      col[rail] = pillar && level ? 'logY' : 'fence';
+      if (P.lanterns.includes(k)) col[rail + 1] = 'lantern';
+      if (pillar) {
+        const foot = L.water[k] ? L.waterTop - DEPTH + 2 : g + 1;          // down to the bed, or the ground
+        for (let yy = foot; yy < bottom; yy++) col[yy] = 'logY';
+      } else if (bottom - 1 > floor) {
+        // Every wood block with air under it gets a trapdoor there (the user:
+        // "dont leave any wood block with air beneath it without a trapdoor").
+        col[bottom - 1] = 'trapdoor';
+      }
+    } else {
+      col[y] = 'planks';
+      // Rising to the right: next is a block up. Steep if it climbs again right after (or did right before).
+      if (next === y + 1) col[y + 1] = (d(k + 2) >= y + 2 || prev === y - 1) ? 'stairR' : 'slab';
+      else if (prev === y + 1) col[y + 1] = (d(k - 2) >= y + 2 || next === y - 1) ? 'stairL' : 'slab';
+      // A plank under a half step, with air or water under it, is a top-half slab
+      // instead (the user, 2026-11-28: "below a slab, if there is a wooden plank, and
+      // below that wooden plank it is air or water, replace the wooden plank with a
+      // slab"): the walk is the same, the step's underside lighter.
+      if (col[y + 1] === 'slab' && (col[y - 1] === undefined || col[y - 1] === 'water')) col[y] = 'slabTop';
+    }
+    cols.push(col);
+  }
+  return cols;
+}
+
+// ---- drawing ---------------------------------------------------------------------
+const S = 22;   // pixels per block
+function colors(v) {
+  const V = VILLAGES[v];
+  return {
+    planks: WOOD[V.wood], plankDark: WOOD_DARK[V.wood], bark: BARK[V.wood], barkLine: BARK_LINE[V.wood],
+    path: V.path === 'smooth_sandstone' ? '#e3d5a4' : '#9a7b47',
+    pathTop: V.path === 'smooth_sandstone' ? '#efe3b8' : '#b0925a',
+    top: V.ground === 'sand' ? '#dcca8f' : V.ground === 'snowy' ? '#f4f7fa' : '#6aa84f',
+    dirt: V.ground === 'sand' ? '#cdb87a' : '#8a6238',
+    bed: '#8c8a7e', water: '#3f76e4',
+  };
+}
+function draw(canvas, cols, L, v) {
+  const C = colors(v);
+  let lo = Infinity, hi = -Infinity;
+  for (const col of cols) for (const y in col) { lo = Math.min(lo, +y); hi = Math.max(hi, +y); }
+  lo -= 1; hi += 2;
+  const padL = 34, W = cols.length * S + padL, H = (hi - lo + 1) * S + 18;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  const g = canvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const css = getComputedStyle(document.documentElement);
+  g.fillStyle = css.getPropertyValue('--sky').trim(); g.fillRect(padL, 0, W - padL, H - 18);
+  const X = k => padL + k * S, Y = y => (hi - y) * S;
+  // Arch extent.
+  g.fillStyle = 'rgba(255,190,60,.12)'; g.fillRect(X(L.a0), 0, (L.a1 - L.a0 + 1) * S, H - 18);
+  for (let k = 0; k < cols.length; k++) {
+    for (const ys in cols[k]) {
+      const y = +ys, b = cols[k][ys], x = X(k), yy = Y(y);
+      if (b === 'water') { g.fillStyle = C.water; g.globalAlpha = .75; g.fillRect(x, yy, S, S); g.globalAlpha = 1; continue; }
+      if (b === 'fence') {
+        g.fillStyle = C.planks; g.fillRect(x + S * .375, yy, S * .25, S);              // post
+        g.fillRect(x, yy + S * .2, S, S * .15); g.fillRect(x, yy + S * .55, S, S * .15); // rails
+        g.strokeStyle = C.plankDark; g.lineWidth = 1; g.strokeRect(x + S * .375 + .5, yy + .5, S * .25 - 1, S - 1);
+        continue;
+      }
+      if (b === 'logX' || b === 'logY') {                                   // log: bark, grain along its length
+        g.fillStyle = C.bark; g.fillRect(x, yy, S, S);
+        g.strokeStyle = C.barkLine; g.lineWidth = 1; g.beginPath();
+        if (b === 'logX') for (const f of [.3, .7]) { g.moveTo(x, yy + S * f + .5); g.lineTo(x + S, yy + S * f + .5); }
+        else for (const f of [.3, .7]) { g.moveTo(x + S * f + .5, yy); g.lineTo(x + S * f + .5, yy + S); }
+        g.stroke(); g.strokeStyle = 'rgba(0,0,0,.3)'; g.strokeRect(x + .5, yy + .5, S - 1, S - 1);
+        continue;
+      }
+      if (b === 'wood') {                                                  // wood block: bark on every side
+        g.fillStyle = C.bark; g.fillRect(x, yy, S, S);
+        g.strokeStyle = C.barkLine; g.lineWidth = 1; g.beginPath();
+        for (const [fx, fy, l] of [[.2, .1, .35], [.55, .3, .4], [.8, .05, .3], [.35, .6, .3], [.7, .7, .25]]) {
+          g.moveTo(x + S * fx + .5, yy + S * fy); g.lineTo(x + S * fx + .5, yy + S * (fy + l));
+        }
+        g.stroke(); g.strokeStyle = 'rgba(0,0,0,.3)'; g.strokeRect(x + .5, yy + .5, S - 1, S - 1);
+        continue;
+      }
+      if (b === 'trapdoor') {                                              // top-half trapdoor: a thin board at the top
+        g.fillStyle = C.planks; g.fillRect(x, yy, S, S * .19);
+        g.strokeStyle = C.plankDark; g.lineWidth = 1; g.strokeRect(x + .5, yy + .5, S - 1, S * .19 - 1);
+        continue;
+      }
+      if (b === 'slabTop') {                                               // top-half slab
+        g.fillStyle = C.planks; g.fillRect(x, yy, S, S / 2);
+        g.strokeStyle = C.plankDark; g.lineWidth = 1; g.strokeRect(x + .5, yy + .5, S - 1, S / 2 - 1);
+        continue;
+      }
+      if (b === 'slab') {
+        g.fillStyle = C.planks; g.fillRect(x, yy + S / 2, S, S / 2);
+        g.strokeStyle = C.plankDark; g.lineWidth = 1; g.strokeRect(x + .5, yy + S / 2 + .5, S - 1, S / 2 - 1);
+        continue;
+      }
+      if (b === 'lantern') {
+        g.fillStyle = '#3b4252'; g.fillRect(x + S * .3, yy + S * .25, S * .4, S * .75);
+        g.fillStyle = '#ffb347'; g.fillRect(x + S * .38, yy + S * .4, S * .24, S * .45);
+        g.fillStyle = '#3b4252'; g.fillRect(x + S * .42, yy + S * .1, S * .16, S * .15);
+        continue;
+      }
+      if (b === 'stairR' || b === 'stairL') {
+        g.fillStyle = C.planks; g.strokeStyle = C.plankDark; g.lineWidth = 1;
+        g.beginPath();
+        if (b === 'stairR') { g.moveTo(x, yy + S); g.lineTo(x + S, yy + S); g.lineTo(x + S, yy); g.lineTo(x + S / 2, yy); g.lineTo(x + S / 2, yy + S / 2); g.lineTo(x, yy + S / 2); }
+        else { g.moveTo(x, yy + S); g.lineTo(x + S, yy + S); g.lineTo(x + S, yy + S / 2); g.lineTo(x + S / 2, yy + S / 2); g.lineTo(x + S / 2, yy); g.lineTo(x, yy); }
+        g.closePath(); g.fill(); g.stroke();
+        continue;
+      }
+      const fill = {planks: C.planks, path: C.path, top: C.top, dirt: C.dirt, bed: C.bed}[b];
+      g.fillStyle = fill; g.fillRect(x, yy, S, S);
+      if (b === 'planks') { g.strokeStyle = C.plankDark; g.lineWidth = 1; g.beginPath(); g.moveTo(x, yy + S / 2 + .5); g.lineTo(x + S, yy + S / 2 + .5); g.stroke(); }
+      if (b === 'path') { g.fillStyle = C.pathTop; g.fillRect(x, yy, S, 3); g.fillStyle = css.getPropertyValue('--sky').trim(); g.fillRect(x, yy, S, 1); }
+      if (b === 'top' && VILLAGES[v].ground === 'grass') { g.fillStyle = '#8a6238'; g.fillRect(x, yy + S * .35, S, S * .65); }
+      g.strokeStyle = 'rgba(0,0,0,.18)'; g.lineWidth = 1; g.strokeRect(x + .5, yy + .5, S - 1, S - 1);
+    }
+  }
+  // Height labels (every 2 blocks) and column marks.
+  g.fillStyle = css.getPropertyValue('--mut').trim(); g.font = '11px system-ui'; g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (let y = lo; y <= hi; y++) if (y % 2 === 0) g.fillText('y ' + y, padL - 4, Y(y) + S / 2);
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  g.fillText('arch', X(L.a0) + (L.a1 - L.a0 + 1) * S / 2, H - 16);
+}
+
+// ---- page ----------------------------------------------------------------------
+const $ = id => document.getElementById(id);
+function legend(v) {
+  const C = colors(v), V = VILLAGES[v];
+  const items = [[C.planks, V.wood + ' planks, stairs, fences'], [C.path, V.path.replace('_', ' ') + ' (path)'], [C.top, V.ground === 'sand' ? 'sand' : V.ground === 'snowy' ? 'snowy ground' : 'grass'],
+    [C.water, 'water'], [C.bed, 'river bed'], ['rgba(255,190,60,.35)', 'the arch (water plus ' + (NO_WATER + 1) + ' blocks each side)']];
+  $('legend').innerHTML = items.map(([c, t]) => '<span><i class="sw" style="background:' + c + '"></i>' + t + '</span>').join('');
+}
+function render() {
+  const v = $('village').value, width = +$('width').value, diff = +$('diff').value, bank = +$('bank').value;
+  $('wv').textContent = width + ' blocks'; $('dv').textContent = diff + ' blocks'; $('hv').textContent = bank + ' blocks';
+  const style = $('style').value;
+  let L = style === 'new' ? archNew(width, diff, bank) : layout(width, diff, bank);
+  if (style === 'new') {
+    const P = posts(L);
+    draw($('outer'), sliceNew(L, true, P), L, v);
+    draw($('centre'), sliceNew(L, false, P), L, v);
+  } else {
+    draw($('outer'), slice(L, true), L, v);
+    draw($('centre'), slice(L, false), L, v);
+  }
+  const top = Math.max(...L.deck.slice(L.a0, L.a1 + 1));
+  $('facts').innerHTML = 'Arch ' + (L.a1 - L.a0 + 1) + ' blocks long over ' + width + ' blocks of water; deck from y ' + L.deck[L.a0] + ' to y ' + L.deck[L.a1]
+    + ', highest y ' + top + ' (' + (top - L.waterTop - 1) + ' blocks of air between it and the water). Near bank y ' + L.yL + ', far bank y ' + L.yR + ', water top y ' + L.waterTop
+    + '. Arch height factor ' + L.amp.toFixed(2) + '.';
+  legend(v);
+  try { localStorage.setItem('bridgeViz', JSON.stringify({v, width, diff, bank, style})); } catch (e) {}
+}
+try {
+  const s = JSON.parse(localStorage.getItem('bridgeViz') || 'null');
+  if (s) { $('village').value = s.v; $('width').value = s.width; $('diff').value = Math.max(0, s.diff); /* only 0+: lower is the same bridge mirrored */ $('bank').value = s.bank; if (s.style) $('style').value = s.style; }
+} catch (e) {}
+for (const id of ['style', 'village', 'width', 'diff', 'bank']) $(id).addEventListener('input', render);
+render();
+</script>
+</body>
+</html>

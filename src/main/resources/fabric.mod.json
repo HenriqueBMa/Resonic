@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "resonic",
+  "version": "${version}",
+  "name": "Resonic",
+  "description": "World generator with eroded continents, climate-driven biomes and real river networks.",
+  "authors": ["Resonic"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.resonic.Resonic"]
+  },
+  "mixins": ["resonic.mixins.json"],
+  "accessWidener": "resonic.accesswidener",
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
